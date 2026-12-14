@@ -616,7 +616,10 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    title: Some("Gemini Windows Bridge".into()),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("Gemini Windows Bridge".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
                 move |_window, cx| {

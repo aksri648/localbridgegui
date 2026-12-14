@@ -269,7 +269,7 @@ async fn mcp_method_not_allowed() -> impl IntoResponse {
     )
 }
 
-fn discovery(State(_s): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
+async fn discovery(State(_s): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
     let iss = issuer(&headers);
     Json(json!({
         "issuer": iss,
@@ -284,7 +284,7 @@ fn discovery(State(_s): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
     }))
 }
 
-fn protected_resource(State(_s): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
+async fn protected_resource(State(_s): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
     let iss = issuer(&headers);
     Json(json!({
         "resource": format!("{}/mcp", iss),
@@ -830,13 +830,16 @@ fn check_command(cmd: &str, root: &Path) -> Result<(), String> {
 }
 
 async fn run_shell(cmd: &str, cwd: &Path, timeout_secs: u64) -> Result<String, String> {
-    let mut child = tokio::process::Command::new("bash")
+    let child = tokio::process::Command::new("bash")
         .args(["-l", "-c", cmd])
         .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        .output();
-    // output() future owns the spawned child; timeout drops it (kill_on_drop).
-    let fut = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut child);
+        .spawn()
+        .map_err(|e| format!("failed to spawn command: {}", e))?;
+    let fut = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output());
     match fut.await {
         Ok(Ok(out)) => {
             let mut text = format!("exit code: {}\n", out.status.code().unwrap_or(-1));
@@ -856,9 +859,12 @@ async fn run_shell(cmd: &str, cwd: &Path, timeout_secs: u64) -> Result<String, S
 }
 
 fn truncate_bytes(s: &str, max: usize) -> String {
-    if s.len() > max {
-        format!("{}…[truncated, {} bytes total]", &s[..max], s.len())
-    } else {
-        s.to_string()
+    if s.len() <= max {
+        return s.to_string();
     }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[truncated, {} bytes total]", &s[..end], s.len())
 }

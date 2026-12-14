@@ -39,22 +39,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Smoke test MCP server
-        run: |
-          mkdir -p /tmp/bridge-test
-          ./target/release/gemini-windows-bridge --headless /tmp/bridge-test 18765 &
-          SERVER_PID=$!
-          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:18765/.well-known/oauth-authorization-server >/dev/null; then
-              break
-            fi
-            sleep 1
-          done
-          curl -sf http://127.0.0.1:18765/.well-known/oauth-authorization-server
-          curl -sf -X POST http://127.0.0.1:18765/mcp \
-            -H 'Content-Type: application/json' \
-            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-            | grep -q 'gemini-windows-bridge'
+        run: bash ci/smoke-test.sh
 
       - name: Upload Linux binary
         uses: actions/upload-artifact@v4
