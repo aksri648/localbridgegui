@@ -478,14 +478,11 @@ fn current_public_url() -> String {
 // ---------------------------------------------------------------------------
 
 fn tailscale_dns() -> Option<String> {
-    let out = std::process::Command::new("tailscale")
-        .args(["status", "--json"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let (ok, out, _err) = run_tailscale(&["status", "--json"], Duration::from_secs(10));
+    if !ok {
         return None;
     }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
     let dns = v.pointer("/Self/DNSName")?.as_str()?;
     let dns = dns.trim_end_matches('.');
     if dns.is_empty() {
@@ -495,41 +492,82 @@ fn tailscale_dns() -> Option<String> {
     }
 }
 
-fn funnel_start(port: u16) -> (bool, String) {
-    match std::process::Command::new("tailscale")
-        .args(["funnel", "--bg", &port.to_string()])
-        .output()
+/// Run a `tailscale` subcommand with a hard time limit so the UI can never get
+/// stuck in the "starting" state. Returns (success, stdout, stderr).
+fn run_tailscale(args: &[&str], timeout: Duration) -> (bool, String, String) {
+    let mut child = match std::process::Command::new("tailscale")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
     {
-        Ok(out) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            if out.status.success() {
-                (true, "Tailscale Funnel ON".to_string())
-            } else {
-                (false, format!("Funnel start failed: {}", text.trim()))
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                false,
+                String::new(),
+                format!("`tailscale` not found ({}). Install Tailscale first.", e),
+            )
+        }
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (
+                    false,
+                    String::new(),
+                    format!(
+                        "`tailscale {}` timed out after {}s (first run may need browser approval)",
+                        args.join(" "),
+                        timeout.as_secs()
+                    ),
+                );
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return (false, String::new(), format!("tailscale process error: {}", e));
             }
         }
+    }
+    match child.wait_with_output() {
+        Ok(out) => (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ),
         Err(e) => (
             false,
-            format!("`tailscale` not found ({}). Install Tailscale first.", e),
+            String::new(),
+            format!("failed to read tailscale output: {}", e),
         ),
     }
 }
 
+fn funnel_start(port: u16) -> (bool, String) {
+    let (ok, stdout, stderr) =
+        run_tailscale(&["funnel", "--bg", &port.to_string()], Duration::from_secs(25));
+    if ok {
+        (true, "Tailscale Funnel ON".to_string())
+    } else {
+        (false, format!("Funnel start failed: {} {}", stdout, stderr).trim().to_string())
+    }
+}
+
 fn funnel_stop() -> String {
-    match std::process::Command::new("tailscale")
-        .args(["funnel", "--https=443", "off"])
-        .output()
-    {
-        Ok(out) if out.status.success() => "Tailscale Funnel OFF".to_string(),
-        Ok(out) => format!(
-            "Funnel stop reported: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-        Err(e) => format!("Funnel stop skipped ({}).", e),
+    let (ok, stdout, stderr) =
+        run_tailscale(&["funnel", "--https=443", "off"], Duration::from_secs(15));
+    if ok {
+        "Tailscale Funnel OFF".to_string()
+    } else {
+        format!("Funnel stop reported: {} {}", stdout, stderr).trim().to_string()
     }
 }
 
