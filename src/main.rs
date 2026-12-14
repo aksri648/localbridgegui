@@ -630,7 +630,7 @@ fn main() {
                             cx.background_executor()
                                 .timer(Duration::from_millis(700))
                                 .await;
-                            match this.update(cx, |view, cx| {
+                            match this.update(cx, |view: &mut BridgeApp, cx| {
                                 if view.drain_shared() {
                                     cx.notify();
                                 }
