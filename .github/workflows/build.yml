@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,3 +50,15 @@ jobs:
           path: target/release/gemini-windows-bridge
           if-no-files-found: error
           retention-days: 30
+
+      - name: Create GitHub release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          name: LocalBridgeGUI v0.1.${{ github.run_number }}
+          body: |
+            Automated Linux build from ${{ github.sha }}.
+            Binary: `gemini-windows-bridge` (x86_64, Ubuntu 24.04).
+          files: target/release/gemini-windows-bridge
+          fail_on_unmatched_files: true
