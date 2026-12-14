@@ -53,8 +53,9 @@ pub struct Shared {
     codes: Arc<Mutex<HashMap<String, CodeInfo>>>,
     /// access_token -> (client_id, expiry)
     tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
-    /// refresh_token -> client_id
-    refresh: Arc<Mutex<HashMap<String, String>>>,
+    /// refresh_token -> (client_id, expiry). Refresh tokens are NOT rotated
+    /// (Google's persistent-linking requirement): reuse extends the expiry.
+    refresh: Arc<Mutex<HashMap<String, (String, Instant)>>>,
 }
 
 impl Shared {
@@ -85,18 +86,37 @@ impl Shared {
             .ok_or_else(|| "no folder selected".to_string())
     }
 
-    fn issue_token(&self, client_id: &str) -> (String, String) {
+    fn issue_access(&self, client_id: &str) -> String {
         let access = rand_hex(32);
-        let refresh = rand_hex(32);
         self.tokens.lock().unwrap().insert(
             access.clone(),
             (client_id.to_string(), Instant::now() + Duration::from_secs(30 * 24 * 3600)),
         );
-        self.refresh
-            .lock()
-            .unwrap()
-            .insert(refresh.clone(), client_id.to_string());
+        access
+    }
+
+    fn issue_token(&self, client_id: &str) -> (String, String) {
+        let access = self.issue_access(client_id);
+        let refresh = rand_hex(32);
+        self.refresh.lock().unwrap().insert(
+            refresh.clone(),
+            (client_id.to_string(), Instant::now() + Duration::from_secs(30 * 24 * 3600)),
+        );
         (access, refresh)
+    }
+
+    /// Reuse (not rotate) a refresh token: extends its expiry and returns a new
+    /// access token with the same refresh token.
+    fn renew_access(&self, refresh_token: &str, client_id: &str) -> Option<String> {
+        let mut refreshes = self.refresh.lock().unwrap();
+        match refreshes.get_mut(refresh_token) {
+            Some((owner, exp)) if owner == client_id && *exp > Instant::now() => {
+                *exp = Instant::now() + Duration::from_secs(30 * 24 * 3600);
+                drop(refreshes);
+                Some(self.issue_access(client_id))
+            }
+            _ => None,
+        }
     }
 
     fn token_valid(&self, tok: &str) -> bool {
@@ -470,22 +490,17 @@ async fn token_endpoint(
         }
         "refresh_token" => {
             let rt = form.get("refresh_token").cloned().unwrap_or_default();
-            let mut refreshes = state.refresh.lock().unwrap();
-            match refreshes.remove(&rt) {
-                Some(owner) if owner == client_id => {
-                    drop(refreshes);
-                    let (access, new_refresh) = state.issue_token(&client_id);
-                    Json(json!({
-                        "access_token": access,
-                        "token_type": "Bearer",
-                        "expires_in": 30 * 24 * 3600,
-                        "refresh_token": new_refresh,
-                    }))
-                    .into_response()
-                }
-                _ => (
+            match state.renew_access(&rt, &client_id) {
+                Some(access) => Json(json!({
+                    "access_token": access,
+                    "token_type": "Bearer",
+                    "expires_in": 30 * 24 * 3600,
+                    "refresh_token": rt,
+                }))
+                .into_response(),
+                None => (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "invalid_grant", "error_description": "unknown refresh token"})),
+                    Json(json!({"error": "invalid_grant", "error_description": "unknown or expired refresh token"})),
                 )
                     .into_response(),
             }
